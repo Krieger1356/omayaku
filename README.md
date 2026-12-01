@@ -1,5 +1,7 @@
 # OmaYaku (訳) — Omarchy-Native English ↔ Japanese Translator
 
+**Disclaimer: 100% Vibe-coded using Gemini Neon.** Do with that information what you will. 
+
 **OmaYaku** is a lightweight, keyboard-first English ↔ Japanese text translator designed around the **Omarchy** design language, dynamic theme system, and Hyprland workflow — with **instant offline KANJIDIC2 kanji lookup** built right into every translation.
 
 <p align="center">
