@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Smart OS hotkey dispatcher for OmaYaku.
+# Prefers native Omarchy 4 (Quattro) omarchy-shell overlay when running,
+# and falls back seamlessly to the standalone Omarchy-themed GTK app.
+
+set -euo pipefail
+
+PLUGIN_ID="io.github.krieger1356.omayaku"
+MODE="toggle"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --selection|--clipboard)
+            MODE="selection"
+            shift
+            ;;
+        --toggle)
+            MODE="toggle"
+            shift
+            ;;
+        *)
+            shift
+            ;;
+    esac
+done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STANDALONE_BIN="${SCRIPT_DIR}/omayaku"
+if [[ ! -x "$STANDALONE_BIN" ]]; then
+    STANDALONE_BIN="$(command -v omayaku || true)"
+fi
+
+if command -v omarchy-shell >/dev/null 2>&1 && pgrep -x quickshell >/dev/null 2>&1; then
+    if [[ "$MODE" == "selection" ]]; then
+        exec omarchy-shell shell summon "$PLUGIN_ID" '{"mode":"selection"}'
+    else
+        exec omarchy-shell shell toggle "$PLUGIN_ID"
+    fi
+fi
+
+if [[ -n "$STANDALONE_BIN" ]]; then
+    if [[ "$MODE" == "selection" ]]; then
+        exec "$STANDALONE_BIN" --selection
+    else
+        exec "$STANDALONE_BIN" --toggle
+    fi
+fi
+
+echo "omayaku: neither omarchy-shell nor standalone omayaku binary found" >&2
+exit 1

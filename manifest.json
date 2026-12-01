@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.krieger1356.omayaku",
+  "name": "OmaYaku",
+  "version": "0.1.0",
+  "author": "Krieger1356",
+  "license": "MIT",
+  "description": "Omarchy-native English <-> Japanese text translator with instant offline KANJIDIC2 kanji lookup.",
+  "kinds": [
+    "overlay",
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "overlay": "plugin/Overlay.qml",
+    "barWidget": "plugin/BarWidget.qml"
+  },
+  "keepLoaded": true,
+  "barWidget": {
+    "displayName": "OmaYaku EN⇄JA",
+    "description": "Toggle the English <-> Japanese translator overlay (right-click translates selection)",
+    "category": "Utilities",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

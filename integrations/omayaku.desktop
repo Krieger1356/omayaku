@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OmaYaku
+GenericName=English-Japanese Translator
+Comment=Omarchy-native English <-> Japanese translator with offline Kanji lookup
+Exec=omayaku-toggle
+Icon=accessories-dictionary
+Terminal=false
+Categories=Utility;Education;Languages;
+Keywords=translate;japanese;kanji;english;omarchy;dictionary;
+StartupWMClass=io.github.krieger1356.omayaku
