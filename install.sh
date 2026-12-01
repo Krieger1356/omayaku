@@ -85,6 +85,9 @@ if $INSTALL_PLUGIN; then
     run mkdir -p "${OMARCHY_PLUGIN_DIR}"
     run rm -rf "${OMARCHY_PLUGIN_DIR}/plugin" "${OMARCHY_PLUGIN_DIR}/omayaku" "${OMARCHY_PLUGIN_DIR}/data" "${OMARCHY_PLUGIN_DIR}/bin"
     run cp "${SCRIPT_DIR}/manifest.json" "${OMARCHY_PLUGIN_DIR}/manifest.json"
+    if [[ -f "${SCRIPT_DIR}/preview.png" ]]; then
+        run cp "${SCRIPT_DIR}/preview.png" "${OMARCHY_PLUGIN_DIR}/preview.png"
+    fi
     run cp -r "${SCRIPT_DIR}/plugin" "${OMARCHY_PLUGIN_DIR}/plugin"
     run cp -r "${SCRIPT_DIR}/omayaku" "${OMARCHY_PLUGIN_DIR}/omayaku"
     run cp -r "${SCRIPT_DIR}/data" "${OMARCHY_PLUGIN_DIR}/data"

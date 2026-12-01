@@ -301,17 +301,25 @@ class TestOmarchyPluginContract(unittest.TestCase):
                 f"Bare `Color.` found in {qf.name}; must qualify as `Commons.Color.` for Qt 6.12!",
             )
 
+        preview_path = ROOT / "preview.png"
+        self.assertTrue(preview_path.exists() and not preview_path.is_symlink(), "Missing root preview.png for marketplace")
+
         overlay_src = (ROOT / "plugin" / "Overlay.qml").read_text(encoding="utf-8")
         self.assertIn("function open(payloadJson)", overlay_src)
         self.assertIn("function close()", overlay_src)
+        self.assertIn("readonly property bool opened", overlay_src)
         self.assertIn("property var shell", overlay_src)
         self.assertIn("property var manifest", overlay_src)
-        self.assertIn("WlrLayershell.layer: WlrLayer.Overlay", overlay_src)
+        self.assertIn("OverlayWindow {", overlay_src)
+        self.assertIn("shownLayer: WlrLayer.Overlay", overlay_src)
         self.assertNotIn("ShellRoot", overlay_src)
 
         widget_src = (ROOT / "plugin" / "BarWidget.qml").read_text(encoding="utf-8")
         self.assertIn("BarWidget {", widget_src)
         self.assertIn("WidgetButton {", widget_src)
+        self.assertIn("root.vertical", widget_src)
+        self.assertIn("root.barSize", widget_src)
+        self.assertIn("root.fixedEdge", widget_src)
         self.assertIn(f"omarchy-shell shell toggle {APP_ID}", widget_src)
         self.assertIn(f"omarchy-shell shell summon {APP_ID}", widget_src)
 

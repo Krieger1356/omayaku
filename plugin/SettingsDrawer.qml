@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -34,34 +35,34 @@ Rectangle {
     ColumnLayout {
         id: col
         anchors.fill: parent
-        anchors.margins: theme.space(12)
-        spacing: theme.space(10)
+        anchors.margins: drawer.theme.space(12)
+        spacing: drawer.theme.space(10)
 
         RowLayout {
             Layout.fillWidth: true
 
             Text {
                 text: "TRANSLATION BACKEND"
-                font.family: theme.fontFamily
+                font.family: drawer.theme.fontFamily
                 font.pixelSize: 11
                 font.bold: true
-                color: theme.fgMuted
+                color: drawer.theme.fgMuted
             }
 
             Item { Layout.fillWidth: true }
 
             Text {
                 text: "Auto-translate"
-                font.family: theme.fontFamily
+                font.family: drawer.theme.fontFamily
                 font.pixelSize: 11
-                color: theme.fgMuted
+                color: drawer.theme.fgMuted
             }
 
             Rectangle {
-                width: 34
-                height: 18
+                Layout.preferredWidth: 34
+                Layout.preferredHeight: 18
                 radius: 9
-                color: drawer.autoTranslate ? theme.accent : theme.borderSubtle
+                color: drawer.autoTranslate ? drawer.theme.accent : drawer.theme.borderSubtle
 
                 Rectangle {
                     width: 14
@@ -69,7 +70,7 @@ Rectangle {
                     radius: 7
                     y: 2
                     x: drawer.autoTranslate ? 18 : 2
-                    color: drawer.autoTranslate ? theme.accentFg : theme.fg
+                    color: drawer.autoTranslate ? drawer.theme.accentFg : drawer.theme.fg
                     Behavior on x { NumberAnimation { duration: 120 } }
                 }
 
@@ -84,30 +85,31 @@ Rectangle {
         // Backend pill selector
         Flow {
             Layout.fillWidth: true
-            spacing: theme.space(6)
+            spacing: drawer.theme.space(6)
 
             Repeater {
                 model: drawer.backends
 
                 Rectangle {
+                    id: backendPill
                     required property var modelData
                     readonly property bool selected: drawer.activeBackend === modelData.id
 
                     width: bLabel.implicitWidth + 16
                     height: 26
-                    radius: theme.chipRadius
-                    color: selected ? theme.accent : (bHover.containsMouse ? theme.hover : theme.card)
-                    border.color: selected ? theme.accent : theme.borderSubtle
+                    radius: drawer.theme.chipRadius
+                    color: backendPill.selected ? drawer.theme.accent : (bHover.containsMouse ? drawer.theme.hover : drawer.theme.card)
+                    border.color: backendPill.selected ? drawer.theme.accent : drawer.theme.borderSubtle
                     border.width: 1
 
                     Text {
                         id: bLabel
                         anchors.centerIn: parent
-                        text: modelData.label
-                        font.family: theme.fontFamily
+                        text: backendPill.modelData.label
+                        font.family: drawer.theme.fontFamily
                         font.pixelSize: 12
-                        font.bold: selected
-                        color: selected ? theme.accentFg : theme.fg
+                        font.bold: backendPill.selected
+                        color: backendPill.selected ? drawer.theme.accentFg : drawer.theme.fg
                     }
 
                     MouseArea {
@@ -115,7 +117,7 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: drawer.activeBackend = modelData.id
+                        onClicked: drawer.activeBackend = backendPill.modelData.id
                     }
                 }
             }
@@ -125,13 +127,13 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             visible: drawer.activeBackend === "deepl"
-            spacing: theme.space(8)
+            spacing: drawer.theme.space(8)
 
             Text {
                 text: "DeepL Key"
-                font.family: theme.fontFamily
+                font.family: drawer.theme.fontFamily
                 font.pixelSize: 11
-                color: theme.fgMuted
+                color: drawer.theme.fgMuted
             }
 
             TextField {
@@ -140,15 +142,15 @@ Rectangle {
                 text: drawer.deeplApiKey
                 echoMode: TextInput.Password
                 placeholderText: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx:fx"
-                font.family: theme.fontFamily
+                font.family: drawer.theme.fontFamily
                 font.pixelSize: 12
-                color: theme.fg
-                placeholderTextColor: theme.fgMuted
+                color: drawer.theme.fg
+                placeholderTextColor: drawer.theme.fgMuted
                 background: Rectangle {
-                    color: theme.bg
-                    border.color: deeplField.activeFocus ? theme.accent : theme.borderSubtle
+                    color: drawer.theme.bg
+                    border.color: deeplField.activeFocus ? drawer.theme.accent : drawer.theme.borderSubtle
                     border.width: 1
-                    radius: theme.chipRadius
+                    radius: drawer.theme.chipRadius
                 }
                 onTextChanged: drawer.deeplApiKey = text
             }
@@ -158,22 +160,22 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             visible: drawer.activeBackend === "ollama"
-            spacing: theme.space(8)
+            spacing: drawer.theme.space(8)
 
             TextField {
                 id: ollamaUrlField
                 Layout.fillWidth: true
                 text: drawer.ollamaUrl
                 placeholderText: "http://localhost:11434"
-                font.family: theme.fontFamily
+                font.family: drawer.theme.fontFamily
                 font.pixelSize: 12
-                color: theme.fg
-                placeholderTextColor: theme.fgMuted
+                color: drawer.theme.fg
+                placeholderTextColor: drawer.theme.fgMuted
                 background: Rectangle {
-                    color: theme.bg
-                    border.color: ollamaUrlField.activeFocus ? theme.accent : theme.borderSubtle
+                    color: drawer.theme.bg
+                    border.color: ollamaUrlField.activeFocus ? drawer.theme.accent : drawer.theme.borderSubtle
                     border.width: 1
-                    radius: theme.chipRadius
+                    radius: drawer.theme.chipRadius
                 }
                 onTextChanged: drawer.ollamaUrl = text
             }
@@ -183,15 +185,15 @@ Rectangle {
                 Layout.preferredWidth: 180
                 text: drawer.ollamaModel
                 placeholderText: "qwen2.5:7b"
-                font.family: theme.fontFamily
+                font.family: drawer.theme.fontFamily
                 font.pixelSize: 12
-                color: theme.fg
-                placeholderTextColor: theme.fgMuted
+                color: drawer.theme.fg
+                placeholderTextColor: drawer.theme.fgMuted
                 background: Rectangle {
-                    color: theme.bg
-                    border.color: ollamaModelField.activeFocus ? theme.accent : theme.borderSubtle
+                    color: drawer.theme.bg
+                    border.color: ollamaModelField.activeFocus ? drawer.theme.accent : drawer.theme.borderSubtle
                     border.width: 1
-                    radius: theme.chipRadius
+                    radius: drawer.theme.chipRadius
                 }
                 onTextChanged: drawer.ollamaModel = text
             }
@@ -201,13 +203,13 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             visible: drawer.activeBackend === "libretranslate"
-            spacing: theme.space(8)
+            spacing: drawer.theme.space(8)
 
             Text {
                 text: "Server URL"
-                font.family: theme.fontFamily
+                font.family: drawer.theme.fontFamily
                 font.pixelSize: 11
-                color: theme.fgMuted
+                color: drawer.theme.fgMuted
             }
 
             TextField {
@@ -215,15 +217,15 @@ Rectangle {
                 Layout.fillWidth: true
                 text: drawer.libretranslateUrl
                 placeholderText: "http://localhost:5000"
-                font.family: theme.fontFamily
+                font.family: drawer.theme.fontFamily
                 font.pixelSize: 12
-                color: theme.fg
-                placeholderTextColor: theme.fgMuted
+                color: drawer.theme.fg
+                placeholderTextColor: drawer.theme.fgMuted
                 background: Rectangle {
-                    color: theme.bg
-                    border.color: libreField.activeFocus ? theme.accent : theme.borderSubtle
+                    color: drawer.theme.bg
+                    border.color: libreField.activeFocus ? drawer.theme.accent : drawer.theme.borderSubtle
                     border.width: 1
-                    radius: theme.chipRadius
+                    radius: drawer.theme.chipRadius
                 }
                 onTextChanged: drawer.libretranslateUrl = text
             }
@@ -232,25 +234,25 @@ Rectangle {
         // Save / Cancel row
         RowLayout {
             Layout.fillWidth: true
-            spacing: theme.space(8)
+            spacing: drawer.theme.space(8)
 
             Item { Layout.fillWidth: true }
 
             Rectangle {
-                width: cancelLbl.implicitWidth + 18
-                height: 26
-                radius: theme.chipRadius
-                color: cancelHover.containsMouse ? theme.hover : "transparent"
-                border.color: theme.borderSubtle
+                Layout.preferredWidth: cancelLbl.implicitWidth + 18
+                Layout.preferredHeight: 26
+                radius: drawer.theme.chipRadius
+                color: cancelHover.containsMouse ? drawer.theme.hover : "transparent"
+                border.color: drawer.theme.borderSubtle
                 border.width: 1
 
                 Text {
                     id: cancelLbl
                     anchors.centerIn: parent
                     text: "Cancel"
-                    font.family: theme.fontFamily
+                    font.family: drawer.theme.fontFamily
                     font.pixelSize: 12
-                    color: theme.fgMuted
+                    color: drawer.theme.fgMuted
                 }
 
                 MouseArea {
@@ -263,19 +265,19 @@ Rectangle {
             }
 
             Rectangle {
-                width: saveLbl.implicitWidth + 20
-                height: 26
-                radius: theme.chipRadius
-                color: theme.accent
+                Layout.preferredWidth: saveLbl.implicitWidth + 20
+                Layout.preferredHeight: 26
+                radius: drawer.theme.chipRadius
+                color: drawer.theme.accent
 
                 Text {
                     id: saveLbl
                     anchors.centerIn: parent
                     text: "Save"
-                    font.family: theme.fontFamily
+                    font.family: drawer.theme.fontFamily
                     font.pixelSize: 12
                     font.bold: true
-                    color: theme.accentFg
+                    color: drawer.theme.accentFg
                 }
 
                 MouseArea {

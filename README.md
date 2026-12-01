@@ -119,6 +119,7 @@ omarchy-shell shell toggle io.github.krieger1356.omayaku
 ```text
 omayaku/
 ├── manifest.json            # Omarchy 4 plugin manifest (schemaVersion: 1)
+├── preview.png              # Root preview image for Omarchy Plugin Marketplace
 ├── bin/
 │   ├── omayaku              # Standalone GTK3 desktop app entry point
 │   ├── omayaku-cli          # JSON CLI backend (used by QML plugin & scripts)

@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -7,8 +8,8 @@ import Quickshell.Wayland
 import qs.Commons as Commons
 import qs.Ui
 
-// Native Omarchy 4 (Quattro) Overlay plugin entry point for OmaYaku.
-// Implements the shell lifecycle contract: open(payloadJson) and close().
+// Native Omarchy 4.5 / 4.6+ Overlay plugin entry point for OmaYaku.
+// Implements the shell lifecycle contract: open(payloadJson), close(), and opened.
 Item {
     id: root
 
@@ -18,6 +19,7 @@ Item {
     property string omarchyPath: ""
 
     property bool isOpen: false
+    readonly property bool opened: isOpen
     property string sourceLang: "auto"   // "auto", "en", "ja"
     property string targetLang: "auto"   // "auto", "en", "ja"
     property string detectedSource: "en"
@@ -50,7 +52,7 @@ Item {
     }
 
     ThemeTokens {
-        id: theme
+        id: themeTokens
     }
 
     // -------------------------------------------------------------------------
@@ -287,25 +289,15 @@ Item {
     }
 
     // -------------------------------------------------------------------------
-    // Fullscreen Wayland Layer-Shell Overlay Surface
+    // Fullscreen Wayland Layer-Shell Overlay Surface (qs.Ui.OverlayWindow)
     // -------------------------------------------------------------------------
-    PanelWindow {
+    OverlayWindow {
         id: overlayWindow
 
-        visible: root.isOpen
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-
-        anchors {
-            top: true
-            bottom: true
-            left: true
-            right: true
-        }
-
-        WlrLayershell.layer: WlrLayer.Overlay
+        shown: root.isOpen
+        shownLayer: WlrLayer.Overlay
+        shownKeyboardFocus: WlrKeyboardFocus.Exclusive
         WlrLayershell.namespace: "omayaku-translator"
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
 
         // Dimmed backdrop; clicking outside dismisses overlay
         Rectangle {
@@ -324,11 +316,11 @@ Item {
 
             anchors.centerIn: parent
             width: Math.min(780, parent.width - 48)
-            height: Math.min(mainLayout.implicitHeight + theme.space(32), parent.height - 64)
-            color: theme.bg
-            radius: theme.radius
+            height: Math.min(mainLayout.implicitHeight + themeTokens.space(32), parent.height - 64)
+            color: themeTokens.bg
+            radius: themeTokens.radius
             borderSpec: Commons.Border
-                ? Commons.Border.surfaceSpec("popups", "border", theme.border, 2)
+                ? Commons.Border.surfaceSpec("popups", "border", themeTokens.border, 2)
                 : null
 
             // Absorb clicks inside the card so backdrop doesn't close it
@@ -375,39 +367,39 @@ Item {
             ColumnLayout {
                 id: mainLayout
                 anchors.fill: parent
-                anchors.margins: theme.space(16)
-                spacing: theme.space(12)
+                anchors.margins: themeTokens.space(16)
+                spacing: themeTokens.space(12)
 
                 // =============================================================
                 // HEADER BAR
                 // =============================================================
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: theme.space(10)
+                    spacing: themeTokens.space(10)
 
                     Rectangle {
-                        width: 26
-                        height: 26
-                        radius: theme.chipRadius
-                        color: theme.accent
+                        Layout.preferredWidth: 26
+                        Layout.preferredHeight: 26
+                        radius: themeTokens.chipRadius
+                        color: themeTokens.accent
 
                         Text {
                             anchors.centerIn: parent
                             text: "訳"
-                            font.family: theme.jpFontFamily
+                            font.family: themeTokens.jpFontFamily
                             font.pixelSize: 15
                             font.bold: true
-                            color: theme.accentFg
+                            color: themeTokens.accentFg
                         }
                     }
 
                     Text {
                         text: "OMAYAKU"
-                        font.family: theme.fontFamily
+                        font.family: themeTokens.fontFamily
                         font.pixelSize: 14
                         font.bold: true
                         font.letterSpacing: 1.4
-                        color: theme.fg
+                        color: themeTokens.fg
                     }
 
                     Item { Layout.fillWidth: true }
@@ -424,24 +416,25 @@ Item {
                             ]
 
                             Rectangle {
+                                id: dirPill
                                 required property var modelData
                                 readonly property bool active: root.sourceLang === modelData.id
 
                                 width: dirLbl.implicitWidth + 16
                                 height: 26
-                                radius: theme.chipRadius
-                                color: active ? theme.accentSoft : (dirMouse.containsMouse ? theme.hover : "transparent")
-                                border.color: active ? theme.accent : theme.borderSubtle
+                                radius: themeTokens.chipRadius
+                                color: dirPill.active ? themeTokens.accentSoft : (dirMouse.containsMouse ? themeTokens.hover : "transparent")
+                                border.color: dirPill.active ? themeTokens.accent : themeTokens.borderSubtle
                                 border.width: 1
 
                                 Text {
                                     id: dirLbl
                                     anchors.centerIn: parent
-                                    text: modelData.label
-                                    font.family: theme.fontFamily
+                                    text: dirPill.modelData.label
+                                    font.family: themeTokens.fontFamily
                                     font.pixelSize: 11
-                                    font.bold: active
-                                    color: active ? theme.accent : theme.fgMuted
+                                    font.bold: dirPill.active
+                                    color: dirPill.active ? themeTokens.accent : themeTokens.fgMuted
                                 }
 
                                 MouseArea {
@@ -450,8 +443,8 @@ Item {
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
-                                        root.sourceLang = modelData.id
-                                        root.targetLang = modelData.id === "en" ? "ja" : (modelData.id === "ja" ? "en" : "auto")
+                                        root.sourceLang = dirPill.modelData.id
+                                        root.targetLang = dirPill.modelData.id === "en" ? "ja" : (dirPill.modelData.id === "ja" ? "en" : "auto")
                                         if (inputField.text.trim().length > 0) {
                                             root.runTranslate()
                                         }
@@ -463,19 +456,19 @@ Item {
 
                     // Swap button
                     Rectangle {
-                        width: 28
-                        height: 26
-                        radius: theme.chipRadius
-                        color: swapHover.containsMouse ? theme.hover : theme.surface
-                        border.color: theme.borderSubtle
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 26
+                        radius: themeTokens.chipRadius
+                        color: swapHover.containsMouse ? themeTokens.hover : themeTokens.surface
+                        border.color: themeTokens.borderSubtle
                         border.width: 1
 
                         Text {
                             anchors.centerIn: parent
                             text: "⇄"
-                            font.family: theme.fontFamily
+                            font.family: themeTokens.fontFamily
                             font.pixelSize: 13
-                            color: theme.fg
+                            color: themeTokens.fg
                         }
 
                         MouseArea {
@@ -489,20 +482,20 @@ Item {
 
                     // Backend settings pill
                     Rectangle {
-                        width: backendLbl.implicitWidth + 18
-                        height: 26
-                        radius: theme.chipRadius
-                        color: root.showSettings ? theme.accentSoft : (gearHover.containsMouse ? theme.hover : theme.surface)
-                        border.color: root.showSettings ? theme.accent : theme.borderSubtle
+                        Layout.preferredWidth: backendLbl.implicitWidth + 18
+                        Layout.preferredHeight: 26
+                        radius: themeTokens.chipRadius
+                        color: root.showSettings ? themeTokens.accentSoft : (gearHover.containsMouse ? themeTokens.hover : themeTokens.surface)
+                        border.color: root.showSettings ? themeTokens.accent : themeTokens.borderSubtle
                         border.width: 1
 
                         Text {
                             id: backendLbl
                             anchors.centerIn: parent
                             text: "⚙ " + root.backendLabel(root.backend)
-                            font.family: theme.fontFamily
+                            font.family: themeTokens.fontFamily
                             font.pixelSize: 11
-                            color: root.showSettings ? theme.accent : theme.fgMuted
+                            color: root.showSettings ? themeTokens.accent : themeTokens.fgMuted
                         }
 
                         MouseArea {
@@ -516,17 +509,17 @@ Item {
 
                     // Close button
                     Rectangle {
-                        width: 26
-                        height: 26
-                        radius: theme.chipRadius
-                        color: escHover.containsMouse ? theme.hover : "transparent"
+                        Layout.preferredWidth: 26
+                        Layout.preferredHeight: 26
+                        radius: themeTokens.chipRadius
+                        color: escHover.containsMouse ? themeTokens.hover : "transparent"
 
                         Text {
                             anchors.centerIn: parent
                             text: "×"
-                            font.family: theme.fontFamily
+                            font.family: themeTokens.fontFamily
                             font.pixelSize: 16
-                            color: theme.fgMuted
+                            color: themeTokens.fgMuted
                         }
 
                         MouseArea {
@@ -543,7 +536,7 @@ Item {
                 SettingsDrawer {
                     Layout.fillWidth: true
                     visible: root.showSettings
-                    theme: theme
+                    theme: themeTokens
                     activeBackend: root.backend
                     deeplApiKey: root.deeplApiKey
                     ollamaUrl: root.ollamaUrl
@@ -562,15 +555,15 @@ Item {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 110
-                    color: theme.surface
-                    border.color: inputField.activeFocus ? theme.accent : theme.borderSubtle
+                    color: themeTokens.surface
+                    border.color: inputField.activeFocus ? themeTokens.accent : themeTokens.borderSubtle
                     border.width: 1
-                    radius: theme.radius
+                    radius: themeTokens.radius
 
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: theme.space(10)
-                        spacing: theme.space(6)
+                        anchors.margins: themeTokens.space(10)
+                        spacing: themeTokens.space(6)
 
                         ScrollView {
                             Layout.fillWidth: true
@@ -580,12 +573,12 @@ Item {
                             TextArea {
                                 id: inputField
                                 placeholderText: "Type or paste English or Japanese…"
-                                font.family: theme.jpFontFamily
+                                font.family: themeTokens.jpFontFamily
                                 font.pixelSize: 16
-                                color: theme.fg
-                                placeholderTextColor: theme.fgMuted
-                                selectionColor: theme.accentSoft
-                                selectedTextColor: theme.fg
+                                color: themeTokens.fg
+                                placeholderTextColor: themeTokens.fgMuted
+                                selectionColor: themeTokens.accentSoft
+                                selectedTextColor: themeTokens.fg
                                 wrapMode: TextArea.Wrap
                                 background: null
                                 padding: 0
@@ -611,32 +604,32 @@ Item {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: theme.space(8)
+                            spacing: themeTokens.space(8)
 
                             Text {
                                 text: inputField.text.length > 0 ? (inputField.text.length + " chars") : ""
-                                font.family: theme.fontFamily
+                                font.family: themeTokens.fontFamily
                                 font.pixelSize: 10
-                                color: theme.fgMuted
+                                color: themeTokens.fgMuted
                             }
 
                             Item { Layout.fillWidth: true }
 
                             Rectangle {
-                                width: pasteLbl.implicitWidth + 14
-                                height: 22
-                                radius: theme.chipRadius
-                                color: pasteHover.containsMouse ? theme.hover : "transparent"
-                                border.color: theme.borderSubtle
+                                Layout.preferredWidth: pasteLbl.implicitWidth + 14
+                                Layout.preferredHeight: 22
+                                radius: themeTokens.chipRadius
+                                color: pasteHover.containsMouse ? themeTokens.hover : "transparent"
+                                border.color: themeTokens.borderSubtle
                                 border.width: 1
 
                                 Text {
                                     id: pasteLbl
                                     anchors.centerIn: parent
                                     text: "Paste"
-                                    font.family: theme.fontFamily
+                                    font.family: themeTokens.fontFamily
                                     font.pixelSize: 11
-                                    color: theme.fgMuted
+                                    color: themeTokens.fgMuted
                                 }
 
                                 MouseArea {
@@ -650,20 +643,20 @@ Item {
 
                             Rectangle {
                                 visible: inputField.text.length > 0
-                                width: clearLbl.implicitWidth + 14
-                                height: 22
-                                radius: theme.chipRadius
-                                color: clearHover.containsMouse ? theme.hover : "transparent"
-                                border.color: theme.borderSubtle
+                                Layout.preferredWidth: clearLbl.implicitWidth + 14
+                                Layout.preferredHeight: 22
+                                radius: themeTokens.chipRadius
+                                color: clearHover.containsMouse ? themeTokens.hover : "transparent"
+                                border.color: themeTokens.borderSubtle
                                 border.width: 1
 
                                 Text {
                                     id: clearLbl
                                     anchors.centerIn: parent
                                     text: "Clear"
-                                    font.family: theme.fontFamily
+                                    font.family: themeTokens.fontFamily
                                     font.pixelSize: 11
-                                    color: theme.fgMuted
+                                    color: themeTokens.fgMuted
                                 }
 
                                 MouseArea {
@@ -680,19 +673,19 @@ Item {
                             }
 
                             Rectangle {
-                                width: goLbl.implicitWidth + 18
-                                height: 22
-                                radius: theme.chipRadius
-                                color: theme.accent
+                                Layout.preferredWidth: goLbl.implicitWidth + 18
+                                Layout.preferredHeight: 22
+                                radius: themeTokens.chipRadius
+                                color: themeTokens.accent
 
                                 Text {
                                     id: goLbl
                                     anchors.centerIn: parent
                                     text: root.busy ? "Translating…" : "Translate"
-                                    font.family: theme.fontFamily
+                                    font.family: themeTokens.fontFamily
                                     font.pixelSize: 11
                                     font.bold: true
-                                    color: theme.accentFg
+                                    color: themeTokens.accentFg
                                 }
 
                                 MouseArea {
@@ -709,10 +702,10 @@ Item {
                 Rectangle {
                     Layout.fillWidth: true
                     visible: root.errorText.length > 0
-                    color: theme.errorBg
-                    border.color: theme.error
+                    color: themeTokens.errorBg
+                    border.color: themeTokens.error
                     border.width: 1
-                    radius: theme.chipRadius
+                    radius: themeTokens.chipRadius
                     implicitHeight: errTxt.implicitHeight + 14
 
                     Text {
@@ -720,9 +713,9 @@ Item {
                         anchors.fill: parent
                         anchors.margins: 7
                         text: root.errorText
-                        font.family: theme.fontFamily
+                        font.family: themeTokens.fontFamily
                         font.pixelSize: 12
-                        color: theme.error
+                        color: themeTokens.error
                         wrapMode: Text.WordWrap
                     }
                 }
@@ -734,60 +727,60 @@ Item {
                     Layout.fillWidth: true
                     Layout.minimumHeight: 110
                     Layout.maximumHeight: 210
-                    implicitHeight: Math.max(110, outCol.implicitHeight + theme.space(20))
-                    color: theme.surface
-                    border.color: theme.borderSubtle
+                    implicitHeight: Math.max(110, outCol.implicitHeight + themeTokens.space(20))
+                    color: themeTokens.surface
+                    border.color: themeTokens.borderSubtle
                     border.width: 1
-                    radius: theme.radius
+                    radius: themeTokens.radius
 
                     ColumnLayout {
                         id: outCol
                         anchors.fill: parent
-                        anchors.margins: theme.space(10)
-                        spacing: theme.space(8)
+                        anchors.margins: themeTokens.space(10)
+                        spacing: themeTokens.space(8)
 
                         // Output metadata bar
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: theme.space(8)
+                            spacing: themeTokens.space(8)
 
                             Text {
                                 text: root.translatedText.length > 0
                                     ? (root.detectedSource.toUpperCase() + " → " + root.detectedTarget.toUpperCase()
                                        + (root.elapsedMs > 0 ? (" · " + root.elapsedMs + "ms") : ""))
                                     : "TRANSLATION"
-                                font.family: theme.fontFamily
+                                font.family: themeTokens.fontFamily
                                 font.pixelSize: 10
                                 font.bold: true
-                                color: theme.fgMuted
+                                color: themeTokens.fgMuted
                             }
 
                             Text {
                                 visible: root.kanjiList.length > 0
                                 text: "· click any kanji to inspect"
-                                font.family: theme.fontFamily
+                                font.family: themeTokens.fontFamily
                                 font.pixelSize: 10
-                                color: theme.accent
+                                color: themeTokens.accent
                             }
 
                             Item { Layout.fillWidth: true }
 
                             Rectangle {
                                 visible: root.translatedText.length > 0
-                                width: copyLbl.implicitWidth + 16
-                                height: 22
-                                radius: theme.chipRadius
-                                color: root.copiedFlash ? theme.accentSoft : (copyHover.containsMouse ? theme.hover : "transparent")
-                                border.color: root.copiedFlash ? theme.accent : theme.borderSubtle
+                                Layout.preferredWidth: copyLbl.implicitWidth + 16
+                                Layout.preferredHeight: 22
+                                radius: themeTokens.chipRadius
+                                color: root.copiedFlash ? themeTokens.accentSoft : (copyHover.containsMouse ? themeTokens.hover : "transparent")
+                                border.color: root.copiedFlash ? themeTokens.accent : themeTokens.borderSubtle
                                 border.width: 1
 
                                 Text {
                                     id: copyLbl
                                     anchors.centerIn: parent
                                     text: root.copiedFlash ? "Copied ✓" : "Copy"
-                                    font.family: theme.fontFamily
+                                    font.family: themeTokens.fontFamily
                                     font.pixelSize: 11
-                                    color: root.copiedFlash ? theme.accent : theme.fgMuted
+                                    color: root.copiedFlash ? themeTokens.accent : themeTokens.fgMuted
                                 }
 
                                 MouseArea {
@@ -810,15 +803,15 @@ Item {
                             ColumnLayout {
                                 id: outContent
                                 width: parent.width
-                                spacing: theme.space(8)
+                                spacing: themeTokens.space(8)
 
                                 // Empty placeholder
                                 Text {
                                     visible: root.translatedText.length === 0 && !root.busy
                                     text: "Translation will appear here. Click any kanji character to view meanings & readings."
-                                    font.family: theme.fontFamily
+                                    font.family: themeTokens.fontFamily
                                     font.pixelSize: 13
-                                    color: theme.fgMuted
+                                    color: themeTokens.fgMuted
                                     wrapMode: Text.WordWrap
                                     Layout.fillWidth: true
                                 }
@@ -827,9 +820,9 @@ Item {
                                 Text {
                                     visible: root.translatedText.length > 0 && root.detectedTarget === "en"
                                     text: root.translatedText
-                                    font.family: theme.fontFamily
+                                    font.family: themeTokens.fontFamily
                                     font.pixelSize: 16
-                                    color: theme.fg
+                                    color: themeTokens.fg
                                     wrapMode: Text.WordWrap
                                     Layout.fillWidth: true
                                 }
@@ -837,6 +830,7 @@ Item {
                                 // Interactive Japanese Flow (inline clickable kanji for EN -> JA output,
                                 // OR source Japanese breakdown for JA -> EN)
                                 Flow {
+                                    id: tokenFlow
                                     visible: root.tokens.length > 0
                                     Layout.fillWidth: true
                                     spacing: 1
@@ -845,54 +839,55 @@ Item {
                                         model: root.tokens
 
                                         Item {
+                                            id: tokItem
                                             required property var modelData
                                             readonly property bool isKanji: Boolean(modelData.is_kanji)
                                             readonly property bool isSelected: isKanji && root.selectedKanji
                                                 && root.selectedKanji.kanji === modelData.text
 
-                                            width: modelData.is_newline ? parent.width : (tokText.implicitWidth + (isKanji ? 4 : 0))
-                                            height: modelData.is_newline ? 8 : (tokText.implicitHeight + 6)
+                                            width: tokItem.modelData.is_newline ? tokenFlow.width : (tokText.implicitWidth + (tokItem.isKanji ? 4 : 0))
+                                            height: tokItem.modelData.is_newline ? 8 : (tokText.implicitHeight + 6)
 
                                             Rectangle {
-                                                visible: isKanji
+                                                visible: tokItem.isKanji
                                                 anchors.fill: parent
-                                                radius: theme.chipRadius
-                                                color: isSelected
-                                                    ? theme.accent
-                                                    : (tokMouse.containsMouse ? theme.accentSoft : "transparent")
+                                                radius: themeTokens.chipRadius
+                                                color: tokItem.isSelected
+                                                    ? themeTokens.accent
+                                                    : (tokMouse.containsMouse ? themeTokens.accentSoft : "transparent")
 
                                                 // Subtle accent underline indicating clickable kanji
                                                 Rectangle {
-                                                    visible: !isSelected
+                                                    visible: !tokItem.isSelected
                                                     anchors.left: parent.left
                                                     anchors.right: parent.right
                                                     anchors.bottom: parent.bottom
                                                     anchors.leftMargin: 2
                                                     anchors.rightMargin: 2
                                                     height: 2
-                                                    color: Qt.alpha(theme.accent, 0.55)
+                                                    color: Qt.alpha(themeTokens.accent, 0.55)
                                                 }
                                             }
 
                                             Text {
                                                 id: tokText
                                                 anchors.centerIn: parent
-                                                visible: !modelData.is_newline
-                                                text: modelData.text || ""
-                                                font.family: theme.jpFontFamily
+                                                visible: !tokItem.modelData.is_newline
+                                                text: tokItem.modelData.text || ""
+                                                font.family: themeTokens.jpFontFamily
                                                 font.pixelSize: root.detectedTarget === "ja" ? 20 : 15
-                                                color: isSelected
-                                                    ? theme.accentFg
-                                                    : (root.detectedTarget === "ja" ? theme.fg : theme.fgMuted)
+                                                color: tokItem.isSelected
+                                                    ? themeTokens.accentFg
+                                                    : (root.detectedTarget === "ja" ? themeTokens.fg : themeTokens.fgMuted)
                                             }
 
                                             MouseArea {
                                                 id: tokMouse
                                                 anchors.fill: parent
-                                                enabled: isKanji
-                                                hoverEnabled: isKanji
-                                                cursorShape: isKanji ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                                onClicked: root.selectKanjiEntry(modelData.entry)
+                                                enabled: tokItem.isKanji
+                                                hoverEnabled: tokItem.isKanji
+                                                cursorShape: tokItem.isKanji ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                onClicked: root.selectKanjiEntry(tokItem.modelData.entry)
                                             }
                                         }
                                     }
@@ -908,14 +903,14 @@ Item {
                 Flow {
                     Layout.fillWidth: true
                     visible: root.kanjiList.length > 0
-                    spacing: theme.space(6)
+                    spacing: themeTokens.space(6)
 
                     Text {
                         text: "KANJI"
-                        font.family: theme.fontFamily
+                        font.family: themeTokens.fontFamily
                         font.pixelSize: 10
                         font.bold: true
-                        color: theme.fgMuted
+                        color: themeTokens.fgMuted
                         height: 28
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -924,23 +919,24 @@ Item {
                         model: root.kanjiList
 
                         Rectangle {
+                            id: kanjiChip
                             required property var modelData
                             readonly property bool active: root.selectedKanji
                                 && root.selectedKanji.kanji === modelData.kanji
 
                             width: 30
                             height: 28
-                            radius: theme.chipRadius
-                            color: active ? theme.accent : (chipMouse.containsMouse ? theme.hover : theme.card)
-                            border.color: active ? theme.accent : theme.borderSubtle
+                            radius: themeTokens.chipRadius
+                            color: kanjiChip.active ? themeTokens.accent : (chipMouse.containsMouse ? themeTokens.hover : themeTokens.card)
+                            border.color: kanjiChip.active ? themeTokens.accent : themeTokens.borderSubtle
                             border.width: 1
 
                             Text {
                                 anchors.centerIn: parent
-                                text: modelData.kanji
-                                font.family: theme.jpFontFamily
+                                text: kanjiChip.modelData.kanji
+                                font.family: themeTokens.jpFontFamily
                                 font.pixelSize: 15
-                                color: active ? theme.accentFg : theme.fg
+                                color: kanjiChip.active ? themeTokens.accentFg : themeTokens.fg
                             }
 
                             MouseArea {
@@ -948,7 +944,7 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: root.selectKanjiEntry(modelData)
+                                onClicked: root.selectKanjiEntry(kanjiChip.modelData)
                             }
                         }
                     }
@@ -956,7 +952,7 @@ Item {
 
                 KanjiCard {
                     Layout.fillWidth: true
-                    theme: theme
+                    theme: themeTokens
                     entry: root.selectedKanji
                     onClosed: root.selectedKanji = null
                 }
@@ -966,13 +962,13 @@ Item {
                 // =============================================================
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: theme.space(12)
+                    spacing: themeTokens.space(12)
 
                     Text {
                         text: "Ctrl+Enter Translate  ·  Ctrl+Shift+S Swap  ·  Ctrl+Shift+C Copy  ·  Ctrl+, Settings  ·  Esc Close"
-                        font.family: theme.fontFamily
+                        font.family: themeTokens.fontFamily
                         font.pixelSize: 10
-                        color: theme.fgMuted
+                        color: themeTokens.fgMuted
                         elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
