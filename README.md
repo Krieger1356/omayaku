@@ -2,6 +2,18 @@
 
 **OmaYaku** is a lightweight, keyboard-first English ↔ Japanese text translator designed around the **Omarchy** design language, dynamic theme system, and Hyprland workflow — with **instant offline KANJIDIC2 kanji lookup** built right into every translation.
 
+<p align="center">
+  <img src="assets/tokyo-night.png" alt="OmaYaku in Omarchy Tokyo Night theme" width="760">
+</p>
+
+### Dynamic Omarchy Theme Sync
+
+Automatically adapts live to your active Omarchy theme (`Super + Ctrl + T`):
+
+| Gruvbox Dark | Catppuccin Latte (Light) |
+| :---: | :---: |
+| ![OmaYaku in Gruvbox Dark theme](assets/gruvbox.png) | ![OmaYaku in Catppuccin Latte light theme](assets/catppuccin-latte.png) |
+
 ---
 
 ## Features
