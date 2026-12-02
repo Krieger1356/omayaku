@@ -10,7 +10,9 @@ Supported backends:
 
 from __future__ import annotations
 
+import http.client
 import json
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -23,7 +25,17 @@ from .kanji import KanjiDictionary
 from .language import contains_japanese, resolve_direction
 
 USER_AGENT = "OmaYaku/0.1 (+https://omarchy.org)"
-DEFAULT_TIMEOUT = 12
+DEFAULT_TIMEOUT = 12.0
+DEFAULT_TOTAL_TIMEOUT = 18.0
+LINGVA_MIRROR_TIMEOUT = 8.0
+LINGVA_TOTAL_TIMEOUT = 15.0
+OLLAMA_TIMEOUT = 45.0
+LIBRETRANSLATE_TIMEOUT = 20.0
+MAX_RESPONSE_BYTES = 1024 * 1024  # 1 MiB strict cap on translation JSON responses
+MAX_ERROR_BYTES = 4096  # 4 KiB strict cap on HTTP error body snippets
+READ_CHUNK_SIZE = 16384  # 16 KiB per read iteration
+MAX_REDIRECTS = 5
+ERROR_BODY_EXTRA_TIMEOUT = 2.0
 LINGVA_MIRRORS = (
     "https://lingva.ml",
     "https://lingva.lunar.icu",
@@ -52,6 +64,166 @@ class TranslationResult:
         return asdict(self)
 
 
+def _validate_http_url(url: str) -> None:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise TranslationError(f"Unsupported or invalid endpoint URL scheme: {parsed.scheme or '<empty>'}")
+
+
+def _extract_socket(stream: Any) -> Any:
+    """Return the underlying socket for an HTTPResponse / HTTPError if accessible."""
+    obj = stream
+    for _ in range(5):
+        if obj is None:
+            return None
+        sock = getattr(obj, "_sock", None)
+        if sock is not None and hasattr(sock, "settimeout"):
+            return sock
+        if hasattr(obj, "settimeout"):
+            return obj
+        nxt = getattr(obj, "raw", None)
+        if nxt is None:
+            nxt = getattr(obj, "fp", None)
+        obj = nxt
+    return None
+
+
+def _read_bounded(
+    stream: Any,
+    *,
+    max_bytes: int,
+    deadline: float,
+    raise_on_limit: bool = True,
+) -> bytes:
+    """Read from an HTTP response/error stream with a strict byte cap and wall-clock deadline.
+
+    Uses ``read1`` when available so each iteration performs at most one underlying
+    socket receive, preventing a slow-drip server from bypassing the overall deadline.
+    """
+    if max_bytes < 0:
+        raise ValueError("max_bytes must be non-negative")
+
+    if raise_on_limit:
+        headers = getattr(stream, "headers", None)
+        raw_cl = headers.get("Content-Length") if headers is not None else None
+        if raw_cl is not None:
+            try:
+                declared_len = int(str(raw_cl).strip())
+            except ValueError:
+                declared_len = -1
+            if declared_len > max_bytes:
+                raise TranslationError(
+                    f"Response too large ({declared_len} bytes exceeds {max_bytes}-byte limit)"
+                )
+
+    sock = _extract_socket(stream)
+    reader = getattr(stream, "read1", None)
+    if not callable(reader):
+        reader = stream.read
+
+    buf = bytearray()
+    while True:
+        remaining_time = deadline - time.monotonic()
+        if remaining_time <= 0:
+            if raise_on_limit:
+                raise TranslationError("Request timed out (overall deadline exceeded)")
+            break
+
+        if sock is not None:
+            try:
+                sock.settimeout(remaining_time)
+            except OSError:
+                pass
+
+        remaining_bytes = max_bytes - len(buf)
+        to_read = min(READ_CHUNK_SIZE, remaining_bytes + (1 if raise_on_limit else 0))
+        if to_read <= 0:
+            break
+
+        try:
+            chunk = reader(to_read)
+        except (TimeoutError, socket.timeout) as exc:
+            if raise_on_limit:
+                raise TranslationError("Request timed out (overall deadline exceeded)") from exc
+            break
+
+        if not chunk:
+            break
+
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            if raise_on_limit:
+                raise TranslationError(f"Response exceeded maximum size of {max_bytes} bytes")
+            del buf[max_bytes:]
+            break
+
+    return bytes(buf)
+
+
+class _DeadlineRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Redirect handler that enforces HTTP(S) schemes, redirect count, and overall deadline.
+
+    Also avoids stdlib ``HTTPRedirectHandler``'s unbounded ``fp.read()`` on redirect bodies.
+    """
+
+    max_redirections = MAX_REDIRECTS
+
+    def __init__(self, deadline: float) -> None:
+        super().__init__()
+        self._deadline = deadline
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        if "location" in headers:
+            newurl = headers["location"]
+        elif "uri" in headers:
+            newurl = headers["uri"]
+        else:
+            return None
+
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            try:
+                fp.close()
+            except OSError:
+                pass
+            raise TimeoutError("overall deadline exceeded during redirect")
+
+        newurl = urllib.parse.urljoin(req.full_url, newurl)
+        try:
+            _validate_http_url(newurl)
+        except TranslationError:
+            try:
+                fp.close()
+            except OSError:
+                pass
+            raise
+
+        new = self.redirect_request(req, fp, code, msg, headers, newurl)
+        if new is None:
+            return None
+
+        if hasattr(req, "redirect_dict"):
+            visited = new.redirect_dict = req.redirect_dict
+            if visited.get(newurl, 0) >= self.max_repeats or len(visited) >= self.max_redirections:
+                try:
+                    fp.close()
+                except OSError:
+                    pass
+                raise TranslationError(f"Too many redirects ({code})")
+        else:
+            visited = new.redirect_dict = req.redirect_dict = {}
+        visited[newurl] = visited.get(newurl, 0) + 1
+
+        try:
+            fp.close()
+        except OSError:
+            pass
+
+        return self.parent.open(new, timeout=remaining)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
 def _http_json(
     url: str,
     *,
@@ -59,8 +231,20 @@ def _http_json(
     payload: dict[str, Any] | None = None,
     form_data: dict[str, str] | None = None,
     headers: dict[str, str] | None = None,
-    timeout: int = DEFAULT_TIMEOUT,
+    timeout: float = DEFAULT_TIMEOUT,
+    max_bytes: int = MAX_RESPONSE_BYTES,
+    deadline: float | None = None,
 ) -> Any:
+    _validate_http_url(url)
+
+    now = time.monotonic()
+    req_deadline = now + float(timeout)
+    if deadline is not None:
+        req_deadline = min(req_deadline, deadline)
+    remaining = req_deadline - now
+    if remaining <= 0:
+        raise TranslationError("Request timed out (overall deadline exceeded)")
+
     req_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     if headers:
         req_headers.update(headers)
@@ -74,24 +258,57 @@ def _http_json(
         req_headers.setdefault("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
 
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    opener = urllib.request.build_opener(_DeadlineRedirectHandler(req_deadline))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8")
-            return json.loads(raw)
+        with opener.open(req, timeout=remaining) as resp:
+            raw_bytes = _read_bounded(
+                resp,
+                max_bytes=max_bytes,
+                deadline=req_deadline,
+                raise_on_limit=True,
+            )
+            return json.loads(raw_bytes.decode("utf-8"))
+    except TranslationError:
+        raise
     except urllib.error.HTTPError as exc:
         body = ""
         try:
-            body = exc.read().decode("utf-8", errors="replace").strip()[:200]
-        except OSError:
+            err_deadline = min(req_deadline, time.monotonic() + ERROR_BODY_EXTRA_TIMEOUT)
+            err_bytes = _read_bounded(
+                exc,
+                max_bytes=MAX_ERROR_BYTES,
+                deadline=err_deadline,
+                raise_on_limit=False,
+            )
+            body = err_bytes.decode("utf-8", errors="replace").strip()[:200]
+        except (OSError, http.client.HTTPException, TranslationError):
             pass
+        finally:
+            try:
+                exc.close()
+            except OSError:
+                pass
         raise TranslationError(f"HTTP {exc.code}: {body or exc.reason}") from exc
     except urllib.error.URLError as exc:
         raise TranslationError(f"Network error: {exc.reason}") from exc
-    except (TimeoutError, json.JSONDecodeError) as exc:
+    except (
+        TimeoutError,
+        socket.timeout,
+        http.client.HTTPException,
+        OSError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+    ) as exc:
         raise TranslationError(f"Backend error: {exc}") from exc
 
 
-def translate_google(text: str, source: str, target: str) -> str:
+def translate_google(
+    text: str,
+    source: str,
+    target: str,
+    *,
+    deadline: float | None = None,
+) -> str:
     params = urllib.parse.urlencode(
         {
             "client": "gtx",
@@ -102,7 +319,7 @@ def translate_google(text: str, source: str, target: str) -> str:
         }
     )
     url = f"https://translate.googleapis.com/translate_a/single?{params}"
-    data = _http_json(url)
+    data = _http_json(url, timeout=DEFAULT_TIMEOUT, deadline=deadline)
     if not isinstance(data, list) or not data or not isinstance(data[0], list):
         raise TranslationError("Unexpected Google Translate response format")
     parts = [seg[0] for seg in data[0] if isinstance(seg, list) and seg and seg[0]]
@@ -112,7 +329,14 @@ def translate_google(text: str, source: str, target: str) -> str:
     return result
 
 
-def translate_lingva(text: str, source: str, target: str, base_url: str = "") -> str:
+def translate_lingva(
+    text: str,
+    source: str,
+    target: str,
+    base_url: str = "",
+    *,
+    deadline: float | None = None,
+) -> str:
     mirrors: list[str] = []
     if base_url:
         mirrors.append(base_url.rstrip("/"))
@@ -120,12 +344,16 @@ def translate_lingva(text: str, source: str, target: str, base_url: str = "") ->
         if m not in mirrors:
             mirrors.append(m)
 
+    total_deadline = deadline if deadline is not None else (time.monotonic() + LINGVA_TOTAL_TIMEOUT)
     encoded = urllib.parse.quote(text, safe="")
     last_err: Exception | None = None
     for mirror in mirrors:
+        if time.monotonic() >= total_deadline:
+            last_err = TranslationError("Request timed out (overall deadline exceeded)")
+            break
         url = f"{mirror}/api/v1/{source}/{target}/{encoded}"
         try:
-            data = _http_json(url, timeout=8)
+            data = _http_json(url, timeout=LINGVA_MIRROR_TIMEOUT, deadline=total_deadline)
             translated = data.get("translation", "").strip() if isinstance(data, dict) else ""
             if translated:
                 return translated
@@ -134,7 +362,14 @@ def translate_lingva(text: str, source: str, target: str, base_url: str = "") ->
     raise TranslationError(f"Lingva failed on all instances ({last_err})")
 
 
-def translate_deepl(text: str, source: str, target: str, api_key: str) -> str:
+def translate_deepl(
+    text: str,
+    source: str,
+    target: str,
+    api_key: str,
+    *,
+    deadline: float | None = None,
+) -> str:
     key = api_key.strip()
     if not key:
         raise TranslationError(
@@ -152,6 +387,8 @@ def translate_deepl(text: str, source: str, target: str, api_key: str) -> str:
         method="POST",
         payload=payload,
         headers={"Authorization": f"DeepL-Auth-Key {key}"},
+        timeout=DEFAULT_TIMEOUT,
+        deadline=deadline,
     )
     translations = data.get("translations") if isinstance(data, dict) else None
     if not translations or not isinstance(translations, list):
@@ -166,6 +403,7 @@ def translate_ollama(
     *,
     base_url: str = "http://localhost:11434",
     model: str = "qwen2.5:7b",
+    deadline: float | None = None,
 ) -> str:
     src_name = "Japanese" if source == "ja" else "English"
     tgt_name = "English" if target == "en" else "Japanese"
@@ -184,7 +422,7 @@ def translate_ollama(
             {"role": "user", "content": text},
         ],
     }
-    data = _http_json(url, method="POST", payload=payload, timeout=45)
+    data = _http_json(url, method="POST", payload=payload, timeout=OLLAMA_TIMEOUT, deadline=deadline)
     msg = data.get("message", {}) if isinstance(data, dict) else {}
     content = str(msg.get("content", "")).strip()
     if not content:
@@ -199,6 +437,7 @@ def translate_libretranslate(
     *,
     base_url: str = "http://localhost:5000",
     api_key: str = "",
+    deadline: float | None = None,
 ) -> str:
     url = f"{base_url.rstrip('/')}/translate"
     payload: dict[str, Any] = {
@@ -209,7 +448,13 @@ def translate_libretranslate(
     }
     if api_key.strip():
         payload["api_key"] = api_key.strip()
-    data = _http_json(url, method="POST", payload=payload, timeout=20)
+    data = _http_json(
+        url,
+        method="POST",
+        payload=payload,
+        timeout=LIBRETRANSLATE_TIMEOUT,
+        deadline=deadline,
+    )
     translated = str(data.get("translatedText", "")).strip() if isinstance(data, dict) else ""
     if not translated:
         raise TranslationError("LibreTranslate returned an empty response")
@@ -253,18 +498,39 @@ class TranslationService:
         fallback_used = ""
 
         if active_backend == "google":
+            total_deadline = t0 + DEFAULT_TOTAL_TIMEOUT
             try:
-                translated = translate_google(cleaned, src, tgt)
+                translated = translate_google(cleaned, src, tgt, deadline=total_deadline)
             except TranslationError as google_err:
+                if time.monotonic() >= total_deadline:
+                    raise google_err
                 try:
-                    translated = translate_lingva(cleaned, src, tgt, self.config.lingva_url)
+                    translated = translate_lingva(
+                        cleaned,
+                        src,
+                        tgt,
+                        self.config.lingva_url,
+                        deadline=total_deadline,
+                    )
                     fallback_used = "lingva"
                 except TranslationError:
                     raise google_err
         elif active_backend == "lingva":
-            translated = translate_lingva(cleaned, src, tgt, self.config.lingva_url)
+            translated = translate_lingva(
+                cleaned,
+                src,
+                tgt,
+                self.config.lingva_url,
+                deadline=t0 + LINGVA_TOTAL_TIMEOUT,
+            )
         elif active_backend == "deepl":
-            translated = translate_deepl(cleaned, src, tgt, self.config.deepl_api_key)
+            translated = translate_deepl(
+                cleaned,
+                src,
+                tgt,
+                self.config.deepl_api_key,
+                deadline=t0 + DEFAULT_TIMEOUT,
+            )
         elif active_backend == "ollama":
             translated = translate_ollama(
                 cleaned,
@@ -272,6 +538,7 @@ class TranslationService:
                 tgt,
                 base_url=self.config.ollama_url,
                 model=self.config.ollama_model,
+                deadline=t0 + OLLAMA_TIMEOUT,
             )
         elif active_backend == "libretranslate":
             translated = translate_libretranslate(
@@ -280,6 +547,7 @@ class TranslationService:
                 tgt,
                 base_url=self.config.libretranslate_url,
                 api_key=self.config.libretranslate_api_key,
+                deadline=t0 + LIBRETRANSLATE_TIMEOUT,
             )
         else:
             raise TranslationError(f"Unsupported translation backend: {active_backend}")

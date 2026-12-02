@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -22,7 +24,7 @@ from omayaku.css import build_gtk_css
 from omayaku.kanji import KanjiDictionary
 from omayaku.language import contains_japanese, detect_language, is_kanji, resolve_direction
 from omayaku.theme import PRESET_THEMES, ThemeWatcher, load_theme
-from omayaku.translators import TranslationError, TranslationService
+from omayaku.translators import TranslationError, TranslationService, _http_json, translate_lingva
 
 
 class TestLanguageDetection(unittest.TestCase):
@@ -172,6 +174,143 @@ class TestTranslators(unittest.TestCase):
         with mock.patch("omayaku.translators._http_json", return_value={"translatedText": "おはよう"}):
             res2 = svc_lt.translate("Good morning")
         self.assertEqual(res2.translated_text, "おはよう")
+
+    def _run_raw_http_server(self, handler):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        port = srv.getsockname()[1]
+        srv.listen(4)
+        stop_event = threading.Event()
+
+        def serve():
+            try:
+                srv.settimeout(5.0)
+                conn, _ = srv.accept()
+                with conn:
+                    conn.settimeout(2.0)
+                    try:
+                        conn.recv(4096)
+                    except OSError:
+                        pass
+                    handler(conn, stop_event)
+            except OSError:
+                pass
+            finally:
+                srv.close()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        return f"http://127.0.0.1:{port}/test", stop_event, thread
+
+    def test_http_json_rejects_oversized_content_length(self):
+        def handler(conn, _stop):
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                b"Content-Length: 99999999\r\nConnection: close\r\n\r\n"
+            )
+
+        url, stop, thread = self._run_raw_http_server(handler)
+        try:
+            with self.assertRaises(TranslationError) as ctx:
+                _http_json(url, timeout=3.0, max_bytes=1024)
+            self.assertIn("too large", str(ctx.exception).lower())
+        finally:
+            stop.set()
+            thread.join(timeout=2.0)
+
+    def test_http_json_rejects_oversized_chunked_stream(self):
+        def handler(conn, stop):
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n"
+            )
+            chunk = b'{"x":"' + b"A" * 500 + b'"}'
+            encoded = f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n"
+            for _ in range(20):
+                if stop.is_set():
+                    break
+                try:
+                    conn.sendall(encoded)
+                except OSError:
+                    break
+
+        url, stop, thread = self._run_raw_http_server(handler)
+        try:
+            with self.assertRaises(TranslationError) as ctx:
+                _http_json(url, timeout=3.0, max_bytes=1024)
+            self.assertIn("exceeded maximum size", str(ctx.exception).lower())
+        finally:
+            stop.set()
+            thread.join(timeout=2.0)
+
+    def test_http_json_bounds_oversized_error_body(self):
+        def handler(conn, stop):
+            conn.sendall(
+                b"HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\n"
+                b"Connection: close\r\n\r\n"
+            )
+            try:
+                conn.sendall(b"ERR:" + b"Z" * 100_000)
+            except OSError:
+                pass
+
+        url, stop, thread = self._run_raw_http_server(handler)
+        try:
+            with self.assertRaises(TranslationError) as ctx:
+                _http_json(url, timeout=3.0)
+            msg = str(ctx.exception)
+            self.assertTrue(msg.startswith("HTTP 502: ERR:"))
+            self.assertLessEqual(len(msg), 220)
+        finally:
+            stop.set()
+            thread.join(timeout=2.0)
+
+    def test_http_json_enforces_overall_deadline_against_slow_drip(self):
+        def handler(conn, stop):
+            # Drip 1 byte every 60ms — well under the 2.0s socket timeout,
+            # but guaranteed to exceed the 0.35s overall deadline.
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                b"Content-Length: 500\r\n\r\n"
+            )
+            for _ in range(200):
+                if stop.is_set():
+                    break
+                try:
+                    conn.sendall(b" ")
+                except OSError:
+                    break
+                time.sleep(0.06)
+
+        url, stop, thread = self._run_raw_http_server(handler)
+        t0 = time.monotonic()
+        try:
+            with self.assertRaises(TranslationError) as ctx:
+                _http_json(url, timeout=2.0, deadline=time.monotonic() + 0.35)
+            elapsed = time.monotonic() - t0
+            self.assertIn("timed out", str(ctx.exception).lower())
+            self.assertLess(elapsed, 1.5, f"Slow-drip request took too long: {elapsed:.2f}s")
+        finally:
+            stop.set()
+            thread.join(timeout=2.0)
+
+    def test_http_json_rejects_non_http_scheme(self):
+        with self.assertRaises(TranslationError):
+            _http_json("file:///etc/passwd")
+
+    def test_lingva_respects_shared_deadline(self):
+        calls = 0
+
+        def fake_http(url, **_kwargs):
+            nonlocal calls
+            calls += 1
+            raise TranslationError("timeout")
+
+        with mock.patch("omayaku.translators._http_json", side_effect=fake_http):
+            with self.assertRaises(TranslationError):
+                translate_lingva("Hello", "en", "ja", deadline=time.monotonic() - 1.0)
+        self.assertEqual(calls, 0)
 
 
 class TestThemeSystem(unittest.TestCase):
