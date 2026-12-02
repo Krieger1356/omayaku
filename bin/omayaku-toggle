@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Smart OS hotkey dispatcher for OmaYaku.
-# Prefers native Omarchy 4 (Quattro) omarchy-shell overlay when running,
+# Prefers native Omarchy 4 (Quattro) omarchy-shell overlay when running and enabled,
 # and falls back seamlessly to the standalone Omarchy-themed GTK app.
 
 set -euo pipefail
@@ -30,9 +30,25 @@ if [[ ! -x "$STANDALONE_BIN" ]]; then
     STANDALONE_BIN="$(command -v omayaku || true)"
 fi
 
-if command -v omarchy-shell >/dev/null 2>&1 && pgrep -x quickshell >/dev/null 2>&1; then
+plugin_enabled_in_shell() {
+    command -v omarchy-shell >/dev/null 2>&1 || return 1
+    pgrep -x quickshell >/dev/null 2>&1 || return 1
+    local plugins_json
+    plugins_json="$(omarchy-shell shell listPlugins 2>/dev/null || true)"
+    [[ -n "$plugins_json" ]] || return 1
+    if command -v jq >/dev/null 2>&1; then
+        jq -e --arg id "$PLUGIN_ID" 'any(.[]; .id == $id and .enabled == true)' >/dev/null 2>&1 <<<"$plugins_json"
+    else
+        python3 -c 'import json,sys; data=json.loads(sys.argv[1]); sys.exit(0 if any(p.get("id")==sys.argv[2] and p.get("enabled") for p in data) else 1)' \
+            "$plugins_json" "$PLUGIN_ID" 2>/dev/null
+    fi
+}
+
+if plugin_enabled_in_shell; then
     if [[ "$MODE" == "selection" ]]; then
-        exec omarchy-shell shell summon "$PLUGIN_ID" '{"mode":"selection"}'
+        if [[ "$(omarchy-shell shell summon "$PLUGIN_ID" '{"mode":"selection"}' 2>/dev/null || true)" == "ok" ]]; then
+            exit 0
+        fi
     else
         exec omarchy-shell shell toggle "$PLUGIN_ID"
     fi
@@ -46,5 +62,5 @@ if [[ -n "$STANDALONE_BIN" ]]; then
     fi
 fi
 
-echo "omayaku: neither omarchy-shell nor standalone omayaku binary found" >&2
+echo "omayaku: neither enabled omarchy-shell plugin nor standalone omayaku binary found" >&2
 exit 1

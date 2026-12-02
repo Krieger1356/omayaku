@@ -97,7 +97,21 @@ if $INSTALL_PLUGIN; then
     if command -v omarchy >/dev/null 2>&1; then
         echo "==> Validating & enabling plugin via omarchy CLI"
         run omarchy plugin validate "${OMARCHY_PLUGIN_DIR}" || true
-        run omarchy plugin enable "${PLUGIN_ID}" || true
+        if command -v omarchy-shell >/dev/null 2>&1 && pgrep -x quickshell >/dev/null 2>&1; then
+            run omarchy-shell shell rescanPlugins || true
+            if ! $DRY_RUN; then
+                # Give omarchy-shell a moment to settle after local file reload if needed.
+                if ! omarchy plugin enable "${PLUGIN_ID}" 2>/dev/null; then
+                    sleep 0.4
+                    omarchy-shell shell rescanPlugins || true
+                    omarchy plugin enable "${PLUGIN_ID}" || true
+                fi
+            else
+                run omarchy plugin enable "${PLUGIN_ID}"
+            fi
+        else
+            run omarchy plugin enable "${PLUGIN_ID}" || true
+        fi
     else
         echo "    (omarchy CLI not detected on this host — plugin files staged at ${OMARCHY_PLUGIN_DIR})"
     fi
