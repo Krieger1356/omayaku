@@ -89,6 +89,12 @@ class KanjiDictionary:
             self._conn.close()
             self._conn = None
 
+    def __enter__(self) -> KanjiDictionary:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
     @staticmethod
     def _row_to_entry(row: tuple) -> KanjiEntry:
         return KanjiEntry(

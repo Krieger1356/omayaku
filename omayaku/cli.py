@@ -86,24 +86,26 @@ def main(argv: list[str] | None = None) -> int:
             return _emit({"ok": True, **result.to_dict()})
         except TranslationError as exc:
             return _emit({"ok": False, "error": str(exc)}, code=1)
+        finally:
+            svc.kanji_dict.close()
 
     if args.command == "kanji":
-        kd = KanjiDictionary()
-        text = args.text.strip()
-        if len(text) == 1:
-            entry = kd.lookup(text)
-            if entry is None:
-                return _emit({"ok": False, "error": f"Kanji '{text}' not found in KANJIDIC2"}, code=1)
-            return _emit({"ok": True, "entry": entry.to_dict()})
-        entries = [e.to_dict() for e in kd.extract_kanji(text)]
-        return _emit({"ok": True, "count": len(entries), "kanji": entries})
+        with KanjiDictionary() as kd:
+            text = args.text.strip()
+            if len(text) == 1:
+                entry = kd.lookup(text)
+                if entry is None:
+                    return _emit({"ok": False, "error": f"Kanji '{text}' not found in KANJIDIC2"}, code=1)
+                return _emit({"ok": True, "entry": entry.to_dict()})
+            entries = [e.to_dict() for e in kd.extract_kanji(text)]
+            return _emit({"ok": True, "count": len(entries), "kanji": entries})
 
     if args.command == "tokenize":
-        kd = KanjiDictionary()
-        text = args.text or ("" if sys.stdin.isatty() else sys.stdin.read())
-        tokens = kd.tokenize_text(text)
-        entries = [e.to_dict() for e in kd.extract_kanji(text)]
-        return _emit({"ok": True, "tokens": tokens, "kanji": entries})
+        with KanjiDictionary() as kd:
+            text = args.text or ("" if sys.stdin.isatty() else sys.stdin.read())
+            tokens = kd.tokenize_text(text)
+            entries = [e.to_dict() for e in kd.extract_kanji(text)]
+            return _emit({"ok": True, "tokens": tokens, "kanji": entries})
 
     if args.command == "clipboard":
         text = read_clipboard(prefer_primary=not args.clipboard_only)

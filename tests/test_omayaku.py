@@ -105,9 +105,17 @@ class TestKanjiDictionary(unittest.TestCase):
 
 
 class TestTranslators(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = KanjiDictionary()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.kd.close()
+
     def test_google_en_to_ja_populates_kanji(self):
         cfg = Config(backend="google")
-        svc = TranslationService(config=cfg)
+        svc = TranslationService(config=cfg, kanji_dict=self.kd)
         fake_google = [[["東京は美しい街です。", "Tokyo is a beautiful city.", None, None, 10]], None, "en"]
         with mock.patch("omayaku.translators._http_json", return_value=fake_google):
             res = svc.translate("Tokyo is a beautiful city.")
@@ -119,7 +127,7 @@ class TestTranslators(unittest.TestCase):
 
     def test_ja_to_en_extracts_kanji_from_source(self):
         cfg = Config(backend="google")
-        svc = TranslationService(config=cfg)
+        svc = TranslationService(config=cfg, kanji_dict=self.kd)
         fake_google = [[["I study Japanese.", "日本語を勉強します。", None, None, 10]], None, "ja"]
         with mock.patch("omayaku.translators._http_json", return_value=fake_google):
             res = svc.translate("日本語を勉強します。")
@@ -130,7 +138,7 @@ class TestTranslators(unittest.TestCase):
 
     def test_google_falls_back_to_lingva(self):
         cfg = Config(backend="google")
-        svc = TranslationService(config=cfg)
+        svc = TranslationService(config=cfg, kanji_dict=self.kd)
 
         def side_effect(url, **_kwargs):
             if "googleapis.com" in url:
@@ -143,7 +151,7 @@ class TestTranslators(unittest.TestCase):
         self.assertEqual(res.fallback_used, "lingva")
 
     def test_deepl_routing_and_missing_key(self):
-        svc_missing = TranslationService(config=Config(backend="deepl", deepl_api_key=""))
+        svc_missing = TranslationService(config=Config(backend="deepl", deepl_api_key=""), kanji_dict=self.kd)
         with self.assertRaises(TranslationError):
             svc_missing.translate("Hello")
 
@@ -153,47 +161,57 @@ class TestTranslators(unittest.TestCase):
             seen_urls.append(url)
             return {"translations": [{"text": "こんにちは"}]}
 
-        svc_free = TranslationService(config=Config(backend="deepl", deepl_api_key="abc123:fx"))
+        svc_free = TranslationService(config=Config(backend="deepl", deepl_api_key="abc123:fx"), kanji_dict=self.kd)
         with mock.patch("omayaku.translators._http_json", side_effect=fake_http):
             res = svc_free.translate("Hello")
         self.assertEqual(res.translated_text, "こんにちは")
         self.assertTrue(seen_urls[-1].startswith("https://api-free.deepl.com/"))
 
-        svc_pro = TranslationService(config=Config(backend="deepl", deepl_api_key="abc123-pro"))
+        svc_pro = TranslationService(config=Config(backend="deepl", deepl_api_key="abc123-pro"), kanji_dict=self.kd)
         with mock.patch("omayaku.translators._http_json", side_effect=fake_http):
             svc_pro.translate("Hello")
         self.assertTrue(seen_urls[-1].startswith("https://api.deepl.com/"))
 
     def test_ollama_and_libretranslate(self):
-        svc_ol = TranslationService(config=Config(backend="ollama", ollama_model="qwen2.5:7b"))
+        svc_ol = TranslationService(config=Config(backend="ollama", ollama_model="qwen2.5:7b"), kanji_dict=self.kd)
         with mock.patch("omayaku.translators._http_json", return_value={"message": {"content": "ありがとう"}}):
             res = svc_ol.translate("Thank you")
         self.assertEqual(res.translated_text, "ありがとう")
 
-        svc_lt = TranslationService(config=Config(backend="libretranslate"))
+        svc_lt = TranslationService(config=Config(backend="libretranslate"), kanji_dict=self.kd)
         with mock.patch("omayaku.translators._http_json", return_value={"translatedText": "おはよう"}):
             res2 = svc_lt.translate("Good morning")
         self.assertEqual(res2.translated_text, "おはよう")
 
-    def _run_raw_http_server(self, handler):
+    def _run_raw_http_server(self, handler, *, max_connections: int = 1):
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv.bind(("127.0.0.1", 0))
         port = srv.getsockname()[1]
-        srv.listen(4)
+        srv.listen(max(4, max_connections))
         stop_event = threading.Event()
 
         def serve():
             try:
                 srv.settimeout(5.0)
-                conn, _ = srv.accept()
-                with conn:
-                    conn.settimeout(2.0)
+                for conn_idx in range(max_connections):
+                    if stop_event.is_set():
+                        break
                     try:
-                        conn.recv(4096)
-                    except OSError:
-                        pass
-                    handler(conn, stop_event)
+                        conn, _ = srv.accept()
+                    except socket.timeout:
+                        break
+                    with conn:
+                        conn.settimeout(2.0)
+                        req_bytes = b""
+                        try:
+                            req_bytes = conn.recv(4096)
+                        except OSError:
+                            pass
+                        if max_connections == 1:
+                            handler(conn, stop_event)
+                        else:
+                            handler(conn, stop_event, conn_idx, req_bytes, port)
             except OSError:
                 pass
             finally:
@@ -291,6 +309,236 @@ class TestTranslators(unittest.TestCase):
             elapsed = time.monotonic() - t0
             self.assertIn("timed out", str(ctx.exception).lower())
             self.assertLess(elapsed, 1.5, f"Slow-drip request took too long: {elapsed:.2f}s")
+        finally:
+            stop.set()
+            thread.join(timeout=2.0)
+
+    def test_http_json_enforces_deadline_during_slow_drip_headers(self):
+        def handler(conn, stop):
+            # Drip one header line every 50ms — well under the 2.0s socket timeout,
+            # but guaranteed to exceed the 0.35s overall deadline before headers finish.
+            conn.sendall(b"HTTP/1.1 200 OK\r\n")
+            for i in range(60):
+                if stop.is_set():
+                    break
+                try:
+                    conn.sendall(f"X-Slow-{i}: a\r\n".encode())
+                except OSError:
+                    break
+                time.sleep(0.05)
+
+        url, stop, thread = self._run_raw_http_server(handler)
+        t0 = time.monotonic()
+        try:
+            with self.assertRaises(TranslationError) as ctx:
+                _http_json(url, timeout=2.0, deadline=time.monotonic() + 0.35)
+            elapsed = time.monotonic() - t0
+            self.assertIn("timed out", str(ctx.exception).lower())
+            self.assertLess(elapsed, 1.0, f"Slow-drip headers exceeded deadline: {elapsed:.2f}s")
+        finally:
+            stop.set()
+            thread.join(timeout=2.0)
+
+    def test_http_json_enforces_deadline_during_single_slow_header_line(self):
+        def handler(conn, stop):
+            # Drip 1 byte of a single header line every 40ms (never terminating the line).
+            conn.sendall(b"HTTP/1.1 200 OK\r\nX-Drip: ")
+            for _ in range(100):
+                if stop.is_set():
+                    break
+                try:
+                    conn.sendall(b"a")
+                except OSError:
+                    break
+                time.sleep(0.04)
+
+        url, stop, thread = self._run_raw_http_server(handler)
+        t0 = time.monotonic()
+        try:
+            with self.assertRaises(TranslationError) as ctx:
+                _http_json(url, timeout=2.0, deadline=time.monotonic() + 0.30)
+            elapsed = time.monotonic() - t0
+            self.assertIn("timed out", str(ctx.exception).lower())
+            self.assertLess(elapsed, 0.9, f"Single slow header line exceeded deadline: {elapsed:.2f}s")
+        finally:
+            stop.set()
+            thread.join(timeout=2.0)
+
+    def test_http_json_enforces_deadline_across_slow_redirects(self):
+        def handler(conn, stop, conn_idx, _req_bytes, port):
+            if conn_idx == 0:
+                conn.sendall(b"HTTP/1.1 302 Found\r\n")
+                for i in range(4):
+                    if stop.is_set():
+                        return
+                    conn.sendall(f"X-Hop1-{i}: v\r\n".encode())
+                    time.sleep(0.05)
+                conn.sendall(f"Location: http://127.0.0.1:{port}/hop2\r\nContent-Length: 0\r\n\r\n".encode())
+            else:
+                conn.sendall(b"HTTP/1.1 200 OK\r\n")
+                for i in range(40):
+                    if stop.is_set():
+                        return
+                    try:
+                        conn.sendall(f"X-Hop2-{i}: v\r\n".encode())
+                    except OSError:
+                        return
+                    time.sleep(0.05)
+
+        url, stop, thread = self._run_raw_http_server(handler, max_connections=2)
+        t0 = time.monotonic()
+        try:
+            with self.assertRaises(TranslationError) as ctx:
+                _http_json(url, timeout=2.0, deadline=time.monotonic() + 0.35)
+            elapsed = time.monotonic() - t0
+            self.assertIn("timed out", str(ctx.exception).lower())
+            self.assertLess(elapsed, 1.0, f"Slow redirect chain exceeded deadline: {elapsed:.2f}s")
+        finally:
+            stop.set()
+            thread.join(timeout=2.0)
+
+    def test_http_json_enforces_deadline_during_slow_100_continue(self):
+        def handler(conn, stop):
+            for _ in range(4):
+                if stop.is_set():
+                    break
+                try:
+                    conn.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+                except OSError:
+                    break
+                time.sleep(0.12)
+
+        url, stop, thread = self._run_raw_http_server(handler)
+        t0 = time.monotonic()
+        try:
+            with self.assertRaises(TranslationError) as ctx:
+                _http_json(url, timeout=2.0, deadline=time.monotonic() + 0.30)
+            elapsed = time.monotonic() - t0
+            self.assertIn("timed out", str(ctx.exception).lower())
+            self.assertLess(elapsed, 0.9, f"Slow 100 Continue exceeded deadline: {elapsed:.2f}s")
+        finally:
+            stop.set()
+            thread.join(timeout=2.0)
+
+    def test_http_json_caps_fast_100_continue_flood(self):
+        def handler(conn, _stop):
+            try:
+                conn.sendall(b"HTTP/1.1 100 Continue\r\n\r\n" * 20)
+            except OSError:
+                pass
+
+        url, stop, thread = self._run_raw_http_server(handler)
+        try:
+            with self.assertRaises(TranslationError) as ctx:
+                _http_json(url, timeout=2.0)
+            self.assertIn("100 continue", str(ctx.exception).lower())
+        finally:
+            stop.set()
+            thread.join(timeout=2.0)
+
+    def test_http_json_enforces_deadline_during_stalled_tls_handshake(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        port = srv.getsockname()[1]
+        srv.listen(2)
+        stop = threading.Event()
+
+        def serve():
+            try:
+                srv.settimeout(3.0)
+                conn, _ = srv.accept()
+                with conn:
+                    # Read ClientHello and stall without replying so TLS handshake hangs.
+                    conn.settimeout(1.0)
+                    try:
+                        conn.recv(4096)
+                    except OSError:
+                        pass
+                    stop.wait(timeout=3.0)
+            except OSError:
+                pass
+            finally:
+                srv.close()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        t0 = time.monotonic()
+        try:
+            with self.assertRaises(TranslationError) as ctx:
+                _http_json(f"https://127.0.0.1:{port}/test", timeout=2.0, deadline=time.monotonic() + 0.30)
+            elapsed = time.monotonic() - t0
+            self.assertIn("timed out", str(ctx.exception).lower())
+            self.assertLess(elapsed, 0.9, f"Stalled TLS handshake exceeded deadline: {elapsed:.2f}s")
+        finally:
+            stop.set()
+            thread.join(timeout=2.0)
+
+    def test_http_json_enforces_deadline_during_slow_error_body(self):
+        def handler(conn, stop):
+            conn.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\n\r\n")
+            for _ in range(100):
+                if stop.is_set():
+                    break
+                try:
+                    conn.sendall(b"e")
+                except OSError:
+                    break
+                time.sleep(0.05)
+
+        url, stop, thread = self._run_raw_http_server(handler)
+        t0 = time.monotonic()
+        try:
+            with self.assertRaises(TranslationError) as ctx:
+                _http_json(url, timeout=2.0, deadline=time.monotonic() + 0.30)
+            elapsed = time.monotonic() - t0
+            self.assertTrue(str(ctx.exception).startswith("HTTP 502:"))
+            self.assertLess(elapsed, 0.9, f"Slow error body exceeded deadline: {elapsed:.2f}s")
+        finally:
+            stop.set()
+            thread.join(timeout=2.0)
+
+    def test_http_json_rejects_oversized_headers(self):
+        def handler(conn, _stop):
+            try:
+                conn.sendall(b"HTTP/1.1 200 OK\r\n")
+                line = b"X-Pad: " + b"A" * 1000 + b"\r\n"
+                for _ in range(80):
+                    conn.sendall(line)
+                conn.sendall(b"\r\n{}")
+            except OSError:
+                pass
+
+        url, stop, thread = self._run_raw_http_server(handler)
+        try:
+            with self.assertRaises(TranslationError) as ctx:
+                _http_json(url, timeout=3.0)
+            self.assertIn("headers exceeded maximum size", str(ctx.exception).lower())
+        finally:
+            stop.set()
+            thread.join(timeout=2.0)
+
+    def test_http_json_enforces_total_redirect_cap_on_ping_pong_loop(self):
+        hops_seen = 0
+
+        def handler(conn, _stop, conn_idx, _req_bytes, port):
+            nonlocal hops_seen
+            hops_seen += 1
+            nxt = "/b" if conn_idx % 2 == 0 else "/a"
+            try:
+                conn.sendall(
+                    f"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}{nxt}\r\n"
+                    f"Content-Length: 0\r\n\r\n".encode()
+                )
+            except OSError:
+                pass
+
+        url, stop, thread = self._run_raw_http_server(handler, max_connections=12)
+        try:
+            with self.assertRaises(TranslationError) as ctx:
+                _http_json(url, timeout=3.0)
+            self.assertIn("too many redirects", str(ctx.exception).lower())
+            self.assertLessEqual(hops_seen, 6, f"Expected <=6 total requests (5 redirects), got {hops_seen}")
         finally:
             stop.set()
             thread.join(timeout=2.0)
