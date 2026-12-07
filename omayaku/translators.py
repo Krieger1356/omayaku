@@ -16,6 +16,7 @@ import json
 import selectors
 import socket
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -40,7 +41,9 @@ MAX_ERROR_BYTES = 4096  # 4 KiB strict cap on HTTP error body snippets
 READ_CHUNK_SIZE = 16384  # 16 KiB per read iteration
 MAX_REDIRECTS = 5
 MAX_CONTINUE_RESPONSES = 5
+MAX_CONCURRENT_DNS_LOOKUPS = 8
 ERROR_BODY_EXTRA_TIMEOUT = 2.0
+_DNS_SEMAPHORE = threading.BoundedSemaphore(MAX_CONCURRENT_DNS_LOOKUPS)
 LINGVA_MIRRORS = (
     "https://lingva.ml",
     "https://lingva.lunar.icu",
@@ -92,16 +95,59 @@ def _wait_socket(sock: socket.socket, *, want_write: bool, deadline: float) -> N
             raise TimeoutError("overall request deadline exceeded")
 
 
+def _resolve_address_with_deadline(
+    host: str,
+    port: int,
+    deadline: float,
+) -> list[Any]:
+    """Resolve host:port via getaddrinfo while enforcing a wall-clock deadline.
+
+    Runs the blocking C resolver in a bounded daemon thread so a stalled DNS
+    server cannot hold a request past its deadline or block CLI exit.
+    """
+    remaining = _remaining_timeout(deadline)
+    if not _DNS_SEMAPHORE.acquire(timeout=remaining):
+        raise TimeoutError("overall request deadline exceeded")
+
+    done = threading.Event()
+    result: list[Any] = []
+    error: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            result.extend(socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM))
+        except BaseException as exc:
+            error.append(exc)
+        finally:
+            _DNS_SEMAPHORE.release()
+            done.set()
+
+    try:
+        thread = threading.Thread(target=_worker, name="omayaku-dns", daemon=True)
+        thread.start()
+    except BaseException:
+        _DNS_SEMAPHORE.release()
+        raise
+
+    remaining = _remaining_timeout(deadline)
+    if not done.wait(timeout=remaining):
+        raise TimeoutError("overall request deadline exceeded")
+
+    if error:
+        raise error[0]
+    return result
+
+
 def _create_deadline_connection(
     address: tuple[str, int],
     deadline: float,
     source_address: tuple[str, int] | None = None,
 ) -> socket.socket:
-    """Connect to host:port while sharing one monotonic deadline across all resolved IPs."""
+    """Connect to host:port while sharing one monotonic deadline across DNS and all resolved IPs."""
     host, port = address
     _remaining_timeout(deadline)
     err: OSError | None = None
-    for res in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
+    for res in _resolve_address_with_deadline(host, port, deadline):
         af, socktype, proto, _canonname, sa = res
         sock: socket.socket | None = None
         try:

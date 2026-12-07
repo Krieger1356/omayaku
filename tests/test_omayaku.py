@@ -547,6 +547,95 @@ class TestTranslators(unittest.TestCase):
         with self.assertRaises(TranslationError):
             _http_json("file:///etc/passwd")
 
+    def test_http_json_enforces_deadline_during_stalled_dns(self):
+        release_dns = threading.Event()
+
+        def stalled_getaddrinfo(_host, _port, *_args, **_kwargs):
+            release_dns.wait(timeout=5.0)
+            raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+
+        t0 = time.monotonic()
+        try:
+            with mock.patch("omayaku.translators.socket.getaddrinfo", side_effect=stalled_getaddrinfo):
+                with self.assertRaises(TranslationError) as ctx:
+                    _http_json(
+                        "http://stalled-dns.invalid/test",
+                        timeout=2.0,
+                        deadline=time.monotonic() + 0.25,
+                    )
+            elapsed = time.monotonic() - t0
+            self.assertIn("timed out", str(ctx.exception).lower())
+            self.assertLess(elapsed, 0.85, f"Stalled DNS exceeded deadline: {elapsed:.2f}s")
+        finally:
+            release_dns.set()
+
+    def test_http_json_enforces_deadline_during_stalled_redirect_dns(self):
+        release_dns = threading.Event()
+        real_getaddrinfo = socket.getaddrinfo
+
+        def slow_redirect_getaddrinfo(host, port, *args, **kwargs):
+            if host == "slow-hop2.invalid":
+                release_dns.wait(timeout=5.0)
+                raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+            return real_getaddrinfo(host, port, *args, **kwargs)
+
+        def handler(conn, _stop):
+            conn.sendall(
+                b"HTTP/1.1 302 Found\r\n"
+                b"Location: http://slow-hop2.invalid/final\r\n"
+                b"Content-Length: 0\r\n\r\n"
+            )
+
+        url, stop, thread = self._run_raw_http_server(handler)
+        t0 = time.monotonic()
+        try:
+            with mock.patch("omayaku.translators.socket.getaddrinfo", side_effect=slow_redirect_getaddrinfo):
+                with self.assertRaises(TranslationError) as ctx:
+                    _http_json(url, timeout=2.0, deadline=time.monotonic() + 0.30)
+            elapsed = time.monotonic() - t0
+            self.assertIn("timed out", str(ctx.exception).lower())
+            self.assertLess(elapsed, 0.9, f"Stalled redirect DNS exceeded deadline: {elapsed:.2f}s")
+        finally:
+            release_dns.set()
+            stop.set()
+            thread.join(timeout=2.0)
+
+    def test_http_json_propagates_dns_gaierror(self):
+        def failing_getaddrinfo(_host, _port, *_args, **_kwargs):
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+        with mock.patch("omayaku.translators.socket.getaddrinfo", side_effect=failing_getaddrinfo):
+            with self.assertRaises(TranslationError) as ctx:
+                _http_json("http://nonexistent.invalid/test", timeout=2.0)
+        self.assertIn("network error", str(ctx.exception).lower())
+
+    def test_cli_exits_promptly_when_dns_stalls(self):
+        script = (
+            "import socket, sys, time; "
+            "import omayaku.translators as tr; "
+            "from omayaku.cli import main; "
+            "tr.DEFAULT_TIMEOUT = 0.25; "
+            "tr.DEFAULT_TOTAL_TIMEOUT = 0.25; "
+            "socket.getaddrinfo = lambda *a, **kw: (time.sleep(30), [])[1]; "
+            "sys.exit(main(['translate', '--text', 'hello', '--backend', 'google']))"
+        )
+        t0 = time.monotonic()
+        with tempfile.TemporaryDirectory() as td:
+            env = {**os.environ, "XDG_CONFIG_HOME": td, "PYTHONPATH": str(ROOT)}
+            proc = subprocess.run(
+                [sys.executable, "-c", script],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=3.0,
+            )
+        elapsed = time.monotonic() - t0
+        self.assertEqual(proc.returncode, 1)
+        self.assertLess(elapsed, 1.5, f"CLI hung on exit with stalled DNS: {elapsed:.2f}s")
+        payload = json.loads(proc.stdout)
+        self.assertFalse(payload["ok"])
+        self.assertIn("timed out", payload["error"].lower())
+
     def test_lingva_respects_shared_deadline(self):
         calls = 0
 
@@ -694,6 +783,10 @@ class TestOmarchyPluginContract(unittest.TestCase):
         overlay_src = (ROOT / "plugin" / "Overlay.qml").read_text(encoding="utf-8")
         self.assertIn("function open(payloadJson)", overlay_src)
         self.assertIn("function close()", overlay_src)
+        self.assertIn("function translateTimeoutMs(backendId)", overlay_src)
+        self.assertIn("function cancelTranslate()", overlay_src)
+        self.assertIn("id: translateTimeoutTimer", overlay_src)
+        self.assertIn("id: translateCleanupTimer", overlay_src)
         self.assertIn("readonly property bool opened", overlay_src)
         self.assertIn("property var shell", overlay_src)
         self.assertIn("property var manifest", overlay_src)

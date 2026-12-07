@@ -31,6 +31,8 @@ Item {
     property var selectedKanji: null
     property string errorText: ""
     property bool busy: false
+    property int translateSeq: 0
+    property int activeTranslateSeq: 0
     property int elapsedMs: 0
     property bool showSettings: false
     property bool copiedFlash: false
@@ -89,6 +91,7 @@ Item {
         root.isOpen = false
         root.showSettings = false
         debounceTimer.stop()
+        root.cancelTranslate()
     }
 
     function swapLanguages() {
@@ -123,9 +126,32 @@ Item {
         }
     }
 
+    function translateTimeoutMs(backendId) {
+        switch (backendId) {
+        case "deepl": return 16000
+        case "lingva": return 19000
+        case "libretranslate": return 24000
+        case "ollama": return 50000
+        case "google":
+        default:
+            return 22000
+        }
+    }
+
+    function cancelTranslate() {
+        translateTimeoutTimer.stop()
+        translateCleanupTimer.stop()
+        root.activeTranslateSeq = 0
+        if (translateProc.running) {
+            translateProc.running = false
+        }
+        root.busy = false
+    }
+
     function runTranslate() {
         const text = inputField.text.trim()
         if (text.length === 0) {
+            root.cancelTranslate()
             root.translatedText = ""
             root.japaneseText = ""
             root.tokens = []
@@ -135,9 +161,9 @@ Item {
             return
         }
 
-        if (translateProc.running) {
-            translateProc.running = false
-        }
+        root.cancelTranslate()
+        root.translateSeq += 1
+        root.activeTranslateSeq = root.translateSeq
         root.busy = true
         root.errorText = ""
         translateProc.command = [
@@ -148,6 +174,8 @@ Item {
             "--target", root.targetLang,
             "--backend", root.backend
         ]
+        translateTimeoutTimer.interval = root.translateTimeoutMs(root.backend)
+        translateTimeoutTimer.restart()
         translateProc.running = true
     }
 
@@ -188,13 +216,55 @@ Item {
         onTriggered: root.copiedFlash = false
     }
 
+    Timer {
+        id: translateTimeoutTimer
+        interval: root.translateTimeoutMs(root.backend)
+        repeat: false
+        onTriggered: {
+            if (root.activeTranslateSeq !== 0 || translateProc.running || root.busy) {
+                translateCleanupTimer.stop()
+                root.activeTranslateSeq = 0
+                if (translateProc.running) {
+                    translateProc.running = false
+                }
+                root.busy = false
+                root.errorText = "Translation timed out."
+            }
+        }
+    }
+
+    Timer {
+        id: translateCleanupTimer
+        interval: 150
+        repeat: false
+        onTriggered: {
+            if (root.activeTranslateSeq !== 0 && !translateProc.running) {
+                translateTimeoutTimer.stop()
+                root.activeTranslateSeq = 0
+                root.busy = false
+                root.errorText = "Translation process exited without output."
+            }
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Backend CLI Processes (Quickshell.Io.Process)
     // -------------------------------------------------------------------------
     Process {
         id: translateProc
+        onRunningChanged: {
+            if (!running && root.activeTranslateSeq !== 0) {
+                translateCleanupTimer.restart()
+            }
+        }
         stdout: StdioCollector {
             onStreamFinished: {
+                if (root.activeTranslateSeq === 0) {
+                    return
+                }
+                root.activeTranslateSeq = 0
+                translateTimeoutTimer.stop()
+                translateCleanupTimer.stop()
                 root.busy = false
                 const raw = this.text.trim()
                 if (!raw) {
